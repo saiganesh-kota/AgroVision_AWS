@@ -12,37 +12,97 @@
 // (generated from disease_treatments.py by tools/extract_treatments.py).
 import * as ort from 'onnxruntime-web'
 
-const MODEL_URL = '/models/best_model.onnx'
-const CLASS_NAMES_URL = '/models/class_names.json'
-const TREATMENTS_URL = '/models/treatments.json'
+// Versioned asset URLs: bump when model/runtime files change so phones
+// never reuse a stale/partial immutable-cached copy.
+const ASSET_V = 'v2'
+const MODEL_URL = `/models/best_model.onnx?${ASSET_V}`
+const CLASS_NAMES_URL = `/models/class_names.json?${ASSET_V}`
+const TREATMENTS_URL = `/models/treatments.json?${ASSET_V}`
 const TTA_VIEWS = 5
 const SCANS_KEY = 'agro_browser_scans'
 
 let sessionPromise = null
 let classNamesPromise = null
 let treatmentsPromise = null
+let modelReady = false
 
-function getSession() {
+// Fetch with one automatic retry. A single dropped mobile connection
+// used to surface as raw "Failed to fetch" and, because the rejected
+// promise was cached, every later tap failed the same way.
+async function fetchRetry(url, opts = {}) {
+  try {
+    const r = await fetch(url, opts)
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    return r
+  } catch (e) {
+    const sep = url.includes('?') ? '&' : '?'
+    const r = await fetch(`${url}${sep}retry=${Date.now()}`, { ...opts, cache: 'reload' })
+    if (!r.ok) throw e
+    return r
+  }
+}
+
+async function fetchModelBuffer(onProgress) {
+  const r = await fetchRetry(MODEL_URL)
+  const total = Number(r.headers.get('content-length')) || 0
+  if (!r.body || !total) return r.arrayBuffer()
+  const reader = r.body.getReader()
+  const chunks = []
+  let loaded = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    chunks.push(value)
+    loaded += value.length
+    if (onProgress) onProgress(Math.min(99, Math.round((loaded / total) * 100)))
+  }
+  const buf = new Uint8Array(loaded)
+  let off = 0
+  for (const c of chunks) { buf.set(c, off); off += c.length }
+  if (onProgress) onProgress(100)
+  return buf.buffer
+}
+
+function getSession(onProgress) {
   if (!sessionPromise) {
-    ort.env.wasm.wasmPaths = '/ort/'
+    ort.env.wasm.wasmPaths = {
+      wasm: `/ort/ort-wasm-simd-threaded.wasm?${ASSET_V}`,
+      mjs: `/ort/ort-wasm-simd-threaded.mjs?${ASSET_V}`,
+    }
     ort.env.wasm.simd = true
     // Single-threaded, no proxy worker: the threaded ORT worker bundle
     // references `document` and crashes ("document is not defined") in
     // Firefox. 5-view MobileNetV2 at 224px is fast enough on one thread.
+    // Single-thread also means no COOP/COEP cross-origin isolation needed.
     ort.env.wasm.numThreads = 1
     ort.env.wasm.proxy = false
-    sessionPromise = ort.InferenceSession.create(MODEL_URL, {
-      executionProviders: ['wasm'],
-      graphOptimizationLevel: 'basic',
-    })
+    sessionPromise = (async () => {
+      const buf = await fetchModelBuffer(onProgress)
+      const session = await ort.InferenceSession.create(buf, {
+        executionProviders: ['wasm'],
+        graphOptimizationLevel: 'basic',
+      })
+      modelReady = true
+      return session
+    })()
+    // Never cache a failure: next tap/preload starts fresh.
+    sessionPromise.catch(() => { sessionPromise = null })
   }
   return sessionPromise
 }
 
+// Called when the Scan page opens so the ~23MB model+runtime download
+// happens while the user picks a photo, not after tapping Run.
+export function preloadModel(onProgress) {
+  if (modelReady) { if (onProgress) onProgress(100); return Promise.resolve(true) }
+  return getSession(onProgress).then(() => true).catch(() => false)
+}
+export const isModelReady = () => modelReady
+
 function getClassNames() {
   if (!classNamesPromise) {
-    classNamesPromise = fetch(CLASS_NAMES_URL)
-      .then((r) => { if (!r.ok) throw new Error('class_names.json missing'); return r.json() })
+    classNamesPromise = fetchRetry(CLASS_NAMES_URL)
+      .then((r) => r.json())
       .then((raw) => {
         const map = {}
         for (const [k, v] of Object.entries(raw)) {
@@ -50,15 +110,16 @@ function getClassNames() {
         }
         return map
       })
+    classNamesPromise.catch(() => { classNamesPromise = null })
   }
   return classNamesPromise
 }
 
 function getTreatments() {
   if (!treatmentsPromise) {
-    treatmentsPromise = fetch(TREATMENTS_URL)
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null)
+    treatmentsPromise = fetchRetry(TREATMENTS_URL)
+      .then((r) => r.json())
+      .catch(() => { treatmentsPromise = null; return null })
   }
   return treatmentsPromise
 }
@@ -202,7 +263,7 @@ export function getLocalScan(id) {
   return getLocalScans().find((s) => s.id === id) || null
 }
 
-export async function predictBrowser(fd) {
+export async function predictBrowser(fd, onProgress) {
   const t0 = performance.now()
   const file = fd.get('image')
   if (!file) throw new Error('No image provided')
@@ -259,9 +320,16 @@ export async function predictBrowser(fd) {
   // Severity from the original 224 view, like calculate_severity().
   let severity = analysePixels(views[0]).severity
 
-  const [session, classNames, treatments] = await Promise.all([
-    getSession(), getClassNames(), getTreatments(),
-  ])
+  let session, classNames, treatments
+  try {
+    ;[session, classNames, treatments] = await Promise.all([
+      getSession(onProgress), getClassNames(), getTreatments(),
+    ])
+  } catch {
+    const err = new Error('Could not download the AI model. Check your internet connection and tap Retry.')
+    err.code = 'model_download_failed'
+    throw err
+  }
   const inputName = session.inputNames[0]
   const out = await session.run({ [inputName]: viewsToTensor(views) })
   const logits = out[session.outputNames[0]].data // (views, 77) softmax rows

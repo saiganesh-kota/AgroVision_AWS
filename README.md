@@ -14,6 +14,9 @@ https://agro-vision-aws.vercel.app/
 > inference (ONNX Runtime Web) so anyone can try it without a backend. The full
 > AWS architecture below (Amplify + ECS Fargate + ECR + S3) is the project's
 > architecture, its code remains in this repo, and it can be redeployed on AWS.
+> (`frontend/model-chunks/` + `frontend/ort-chunks/` are just the demo model
+> and ONNX runtime stored as text parts — `frontend/scripts/assemble-assets.mjs`
+> rejoins them at build time; they are not separate projects.)
 
 **💻 GitHub:**  
 https://github.com/saiganesh-kota/AgroVision_AWS

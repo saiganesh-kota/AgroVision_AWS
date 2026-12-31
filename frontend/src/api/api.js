@@ -3,9 +3,10 @@
 // localStorage. Backend-only features return empty shapes (labelled in
 // README-DEPLOY.md as dropped): dashboard aggregates, fields, geo, weather,
 // chat, schemes, suppliers, pest alerts, certificate, feedback stats.
-import { predictBrowser, getLocalScan, getLocalScans } from '../lib/browserPredict'
+import { predictBrowser, preloadModel, isModelReady, getLocalScan, getLocalScans } from '../lib/browserPredict'
 
-export const predict = (fd) => predictBrowser(fd)
+export const predict = (fd, onProgress) => predictBrowser(fd, onProgress)
+export { preloadModel, isModelReady }
 export const checkHealth = async () => ({ status: 'ok', mode: 'browser-onnx' })
 
 export const getScan = async (id) => {

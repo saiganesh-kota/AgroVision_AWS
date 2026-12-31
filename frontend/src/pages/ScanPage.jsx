@@ -1,7 +1,7 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useApp } from '../App'
-import { predict, getSoilParams } from '../api/api'
+import { predict, preloadModel, getSoilParams } from '../api/api'
 import { saveLastResult } from '../utils/storage'
 import toast from 'react-hot-toast'
 import clsx from 'clsx'
@@ -90,6 +90,8 @@ export default function ScanPage() {
   const [scanMsg,     setScanMsg]     = useState('')
   const [camOpen,     setCamOpen]     = useState(false)
   const [leafError,   setLeafError]   = useState('')
+  const [scanError,   setScanError]   = useState('')
+  const [modelPct,    setModelPct]    = useState(null)
   const [soilData,    setSoilData]    = useState(null)
   const [soilLoading, setSoilLoading] = useState(false)
   const [params,      setParams]      = useState(() =>
@@ -97,6 +99,14 @@ export default function ScanPage() {
   )
 
   useEffect(() => { if (activeField) setFieldId(activeField) }, [activeField])
+
+  // Download the AI model in the background as soon as Scan opens.
+  useEffect(() => {
+    let live = true
+    preloadModel(pct => { if (live) setModelPct(pct) })
+      .then(ok => { if (live) setModelPct(ok ? 100 : null) })
+    return () => { live = false }
+  }, [])
 
   const handleFile = useCallback((file) => {
     if (!file || !file.type.startsWith('image/')) { toast.error('Please select a valid image file'); return }
@@ -152,18 +162,6 @@ export default function ScanPage() {
       const d = await r.json()
       if (d.latitude && d.longitude) {
         afterGPS(parseFloat(d.latitude).toFixed(6), parseFloat(d.longitude).toFixed(6))
-        toast('📡 Using approximate IP location (city-level)', {
-          icon: 'ℹ️', duration: 4000,
-        })
-        return true
-      }
-    } catch {}
-    try {
-      // Second fallback: ip-api.com
-      const r2 = await fetch('http://ip-api.com/json/', { signal: AbortSignal.timeout(6000) })
-      const d2 = await r2.json()
-      if (d2.status === 'success' && d2.lat && d2.lon) {
-        afterGPS(parseFloat(d2.lat).toFixed(6), parseFloat(d2.lon).toFixed(6))
         toast('📡 Using approximate IP location (city-level)', {
           icon: 'ℹ️', duration: 4000,
         })
@@ -270,7 +268,7 @@ export default function ScanPage() {
 
   const runScan = async () => {
     if (!image) return toast.error('Please select an image first')
-    setScanning(true); setScanPct(0); setScanMsg(SCAN_STEPS[0].msg); setLeafError('')
+    setScanning(true); setScanPct(0); setScanMsg(SCAN_STEPS[0].msg); setLeafError(''); setScanError('')
 
     let step = 0
     const timer = setInterval(() => {
@@ -287,7 +285,7 @@ export default function ScanPage() {
       if (lon)     fd.append('lon',      lon)
       if (fieldId) fd.append('field_id', fieldId)
 
-      const data = await predict(fd)
+      const data = await predict(fd, pct => setModelPct(pct))
       clearInterval(timer)
 
       // ── Leaf validation rejection ──────────────────────────────────────
@@ -307,11 +305,12 @@ export default function ScanPage() {
       }, 500)
     } catch (e) {
       clearInterval(timer); setScanning(false); setScanPct(0); setScanMsg('')
-      const msg = e?.response?.data?.error || e.message || 'Scan failed'
       if (e?.response?.status === 422 && e?.response?.data?.status === 'not_a_leaf') {
         setLeafError(e.response.data.error || 'Not a leaf image.')
+      } else if (e?.code === 'model_download_failed' || /failed to fetch|network/i.test(e?.message || '')) {
+        setScanError('Could not download the AI model. Check your internet connection and tap Retry.')
       } else {
-        toast.error(msg)
+        setScanError(e?.response?.data?.error || e.message || 'Scan failed. Please tap Retry.')
       }
     }
   }
@@ -373,6 +372,25 @@ export default function ScanPage() {
             <p className="text-xs mt-2 opacity-60">Tip: Take a close-up photo of the crop leaf with good lighting. Brown or yellowed diseased leaves are fine.</p>
           </div>
         </div>
+      )}
+
+      {scanError && (
+        <div className="flex items-start gap-3 p-4 rounded-xl border mb-6"
+          style={{ background: 'rgba(239,68,68,0.08)', borderColor: 'rgba(239,68,68,0.35)', color: 'var(--red, #f87171)' }}>
+          <AlertTriangle size={18} className="shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <p className="font-semibold text-sm">Scan could not finish</p>
+            <p className="text-xs mt-1 opacity-80">{scanError}</p>
+            <button onClick={runScan} disabled={scanning}
+              className="btn-primary text-sm px-6 py-2 mt-3">Retry</button>
+          </div>
+        </div>
+      )}
+
+      {modelPct !== null && modelPct < 100 && (
+        <p className="text-xs text-center mb-4 opacity-70">
+          Downloading AI model… {modelPct}% (one time, then it is cached)
+        </p>
       )}
 
       <div className="max-w-2xl mx-auto space-y-6">
