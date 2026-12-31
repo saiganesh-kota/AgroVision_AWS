@@ -279,7 +279,7 @@ export default function GeoMapPage() {
   useEffect(() => {
     if (!mapRef.current || loading) return
 
-    import('leaflet').then(mod => {
+    import('leaflet').catch(() => ({ default: null })).then(mod => { if (!mod.default) return;
       const L = mod.default
       if (!document.querySelector('link[href*="leaflet"]')) {
         const css = document.createElement('link')
@@ -384,7 +384,7 @@ export default function GeoMapPage() {
   // ── Agri toggle ───────────────────────────────────────────────────────────
   useEffect(() => {
     if (!mapInst.current) return
-    import('leaflet').then(mod => {
+    import('leaflet').catch(() => ({ default: null })).then(mod => { if (!mod.default) return;
       const L = mod.default
       if (showAgri) {
         fetchAgriPOIs(mapInst.current, L)
@@ -424,7 +424,7 @@ export default function GeoMapPage() {
         const data = Array.isArray(d) ? d : []
         setHeatmapData(data)
         if (mapInst.current) {
-          import('leaflet').then(mod => renderHeatmap(mapInst.current, mod.default, data))
+          import('leaflet').then(mod => renderHeatmap(mapInst.current, mod.default, data)).catch(() => {})
         }
         setHmLoading(false)
       })
@@ -459,7 +459,7 @@ export default function GeoMapPage() {
 
   useEffect(() => {
     if (!mapInst.current) return
-    import('leaflet').then(mod => {
+    import('leaflet').catch(() => ({ default: null })).then(mod => { if (!mod.default) return;
       const L = mod.default
       if (showHeatmap) {
         if (!heatmapData.length) loadHeatmap()
@@ -478,7 +478,7 @@ export default function GeoMapPage() {
         const data = Array.isArray(d) ? d : []
         setHotspots(data)
         if (mapInst.current) {
-          import('leaflet').then(mod => renderHotspots(mapInst.current, mod.default, data))
+          import('leaflet').then(mod => renderHotspots(mapInst.current, mod.default, data)).catch(() => {})
         }
         setHsLoading(false)
       })
@@ -505,7 +505,7 @@ export default function GeoMapPage() {
 
   useEffect(() => {
     if (!mapInst.current) return
-    import('leaflet').then(mod => {
+    import('leaflet').catch(() => ({ default: null })).then(mod => { if (!mod.default) return;
       const L = mod.default
       if (showHotspots) {
         if (!hotspots.length) loadHotspots()

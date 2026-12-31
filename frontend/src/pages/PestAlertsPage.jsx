@@ -2,9 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { useApp } from '../App'
 import { useNavigate } from 'react-router-dom'
 import { ShieldAlert, Bug, Leaf, RefreshCw, AlertTriangle, CheckCircle, Info, Thermometer, Droplets } from 'lucide-react'
-import axios from 'axios'
-
-const BASE = import.meta.env.VITE_API_URL || ''
+import { getPestAlerts } from '../api/api'
 
 const RISK_CONFIG = {
   Critical: { color: '#ef4444', bg: 'rgba(239,68,68,0.10)', border: 'rgba(239,68,68,0.30)', icon: '🔴' },
@@ -88,10 +86,8 @@ export default function PestAlertsPage() {
   async function fetchAlerts() {
     setLoading(true)
     try {
-      const res = await axios.get(`${BASE}/pest-alerts`, {
-        params: { crop, temp, humidity, severity, geo_risk: geoRisk }
-      })
-      setAlerts(res.data)
+      const data = await getPestAlerts({ crop, temp, humidity, severity, geo_risk: geoRisk })
+      setAlerts(Array.isArray(data) ? data : [])
       setFetched(true)
     } catch (e) {
       console.error(e)

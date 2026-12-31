@@ -26,10 +26,11 @@ function getSession() {
   if (!sessionPromise) {
     ort.env.wasm.wasmPaths = '/ort/'
     ort.env.wasm.simd = true
-    ort.env.wasm.numThreads =
-      typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated
-        ? Math.min(4, navigator.hardwareConcurrency || 1)
-        : 1
+    // Single-threaded, no proxy worker: the threaded ORT worker bundle
+    // references `document` and crashes ("document is not defined") in
+    // Firefox. 5-view MobileNetV2 at 224px is fast enough on one thread.
+    ort.env.wasm.numThreads = 1
+    ort.env.wasm.proxy = false
     sessionPromise = ort.InferenceSession.create(MODEL_URL, {
       executionProviders: ['wasm'],
       graphOptimizationLevel: 'basic',
@@ -174,6 +175,13 @@ function treatmentPlan(treatments, diseaseClass, crop) {
     if (!primary) primary = action
     for (const o of detail.chemical_options || []) chemical.push({ ...o, category: 'Chemical', action })
     for (const o of detail.organic_options || []) organic.push({ ...o, category: 'Organic', action })
+    // Crop-fallback entries carry product/dosage/organic_alt instead of option lists.
+    if (!detail.chemical_options?.length && detail.product)
+      chemical.push({ name: detail.product, dosage: detail.dosage || '',
+                      frequency: detail.frequency || '', category: 'Chemical', action })
+    if (!detail.organic_options?.length && detail.organic_alt)
+      organic.push({ name: detail.organic_alt, dosage: '', frequency: '',
+                     category: 'Organic', action })
     for (const o of detail.traditional_remedies || []) traditional.push({ ...o, category: 'Traditional', action })
   }
   return {

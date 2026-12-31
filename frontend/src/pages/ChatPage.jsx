@@ -104,7 +104,7 @@ export default function ChatPage() {
     } catch (e) {
       setMessages(prev => [...prev, {
         role: 'assistant',
-        content: 'Connection error. Please make sure the backend is running on port 5000.',
+        content: 'RaithuMitra chat is unavailable in this browser demo (it needs the backend AI service). Scan, analysis and treatment guidance work fully on-device.',
         time: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
       }])
     } finally {
