@@ -118,7 +118,7 @@ function drawView(bitmap, cropBox, opts = {}) {
   const canvas = document.createElement('canvas')
   canvas.width = 224; canvas.height = 224
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
-  let { x, y, w, h } = crop
+  let { x, y, w, h } = cropBox
   if (opts.centre85) {
     const nw = w * 0.85, nh = h * 0.85
     x += (w - nw) / 2; y += (h - nh) / 2; w = nw; h = nh
