@@ -267,17 +267,33 @@ export async function predictBrowser(fd, onProgress) {
   const t0 = performance.now()
   const file = fd.get('image')
   if (!file) throw new Error('No image provided')
+  if (!['image/png','image/jpeg','image/webp'].includes(file.type))
+    throw new Error('Please upload a PNG, JPG or WebP leaf image.')
+  if (file.size > 10 * 1024 * 1024) throw new Error('Image is too large (max 10 MB).')
   const num = (name, dflt) => {
     const v = parseFloat(fd.get(name))
     return Number.isFinite(v) ? v : dflt
   }
-  const temperature = num('temperature', 25), humidity = num('humidity', 60)
-  const ph = num('ph', 6.5), rainfall = num('rainfall', 100)
-  const lat = num('lat', 20.5), lon = num('lon', 78.9)
-  let userCrop = (fd.get('crop_type') || fd.get('crop') || '').trim()
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
+  const temperature = clamp(num('temperature', 25), -10, 60)
+  const humidity = clamp(num('humidity', 60), 0, 100)
+  const ph = clamp(num('ph', 6.5), 0, 14)
+  const rainfall = clamp(num('rainfall', 100), 0, 2000)
+  const lat = clamp(num('lat', 20.5), -90, 90), lon = clamp(num('lon', 78.9), -180, 180)
+  let userCrop = String(fd.get('crop_type') || fd.get('crop') || '').trim().slice(0, 40)
   if (['unknown', 'none'].includes(userCrop.toLowerCase())) userCrop = ''
 
   const bitmap = await createImageBitmap(file)
+  // Compressed copy of the uploaded photo, saved with the scan so the
+  // Analysis / Recommendation / History pages can show the same image.
+  let imagePreview = null
+  try {
+    const ts = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height))
+    const tc = document.createElement('canvas')
+    tc.width = Math.round(bitmap.width * ts); tc.height = Math.round(bitmap.height * ts)
+    tc.getContext('2d').drawImage(bitmap, 0, 0, tc.width, tc.height)
+    imagePreview = tc.toDataURL('image/jpeg', 0.82)
+  } catch { /* preview is optional */ }
   // Analyse on a downscaled copy (max 512px) for speed/memory.
   const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height))
   const aw = Math.round(bitmap.width * scale), ah = Math.round(bitmap.height * scale)
@@ -421,10 +437,16 @@ export async function predictBrowser(fd, onProgress) {
     },
   }
   const scan = { id: crypto.randomUUID().replace(/-/g, ''),
-                 timestamp: new Date().toISOString(), result, lat, lon, image_path: null }
+                 timestamp: new Date().toISOString(), result, lat, lon,
+                 image_path: null, image_preview: imagePreview }
   try {
     const scans = [scan, ...getLocalScans()].slice(0, 100)
-    localStorage.setItem(SCANS_KEY, JSON.stringify(scans))
-  } catch { /* storage full — scan still returns */ }
-  return { ...result, scan: { id: scan.id, timestamp: scan.timestamp } }
+    try { localStorage.setItem(SCANS_KEY, JSON.stringify(scans)) }
+    catch { // storage full: keep previews only for the newest 10 scans
+      scans.forEach((s, i) => { if (i >= 10) s.image_preview = null })
+      localStorage.setItem(SCANS_KEY, JSON.stringify(scans))
+    }
+  } catch { /* storage unavailable — scan still returns */ }
+  return { ...result, image_preview: imagePreview,
+           scan: { id: scan.id, timestamp: scan.timestamp } }
 }

@@ -138,7 +138,7 @@ export default function RecommendationPage() {
   }, [])
 
   function selectScan(scan) {
-    setActiveScan({ result: scan.result, image_preview: null })
+    setActiveScan({ result: scan.result, image_preview: scan.image_preview || null })
     setShowPicker(false)
   }
 
@@ -176,6 +176,11 @@ export default function RecommendationPage() {
             <Sparkles className="text-[var(--green)]" size={24} /> AI Recommendation
           </h1>
           <p className="text-agro-600 text-sm mt-1">ML + RL adaptive treatment plan</p>
+          {(activeScan?.image_preview || r.image_preview || r._image_preview) && (
+            <img src={activeScan?.image_preview || r.image_preview || r._image_preview}
+              alt="Scanned leaf" className="mt-3 w-40 h-40 rounded-2xl object-cover border"
+              style={{ borderColor: 'var(--border)' }} />
+          )}
         </div>
         {/* Scan selector — view advice for any past scan */}
         <div className="relative">

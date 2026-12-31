@@ -225,11 +225,7 @@ export default function AnalysisPage() {
   const sevScore  = normSev(r.severity_score != null ? r.severity_score * 100 : r.severity)
   const confScore = normConf(r.confidence)
 
-  const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001'
-  const imgSrc = scan.image_preview
-    || r._image_preview
-    || (scan.image_path   ? `${BASE_URL}${scan.image_path}` : null)
-    || (r.image_path      ? `${BASE_URL}${r.image_path}`    : null)
+  const imgSrc = scan.image_preview || r.image_preview || r._image_preview || null
 
   // ── Soil: string OR object ──────────────────────────────────────────────────
   const healthComps = Array.isArray(r.health_components) ? r.health_components : []

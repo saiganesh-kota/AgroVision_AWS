@@ -110,7 +110,10 @@ export default function ScanPage() {
 
   const handleFile = useCallback((file) => {
     if (!file || !file.type.startsWith('image/')) { toast.error('Please select a valid image file'); return }
-    setImage(file); setPreview(URL.createObjectURL(file)); setLeafError('')
+    setImage(file); setLeafError('')
+    const reader = new FileReader()
+    reader.onload = () => setPreview(reader.result)
+    reader.readAsDataURL(file)
   }, [])
 
   const onDrop = useCallback((e) => {
@@ -296,8 +299,8 @@ export default function ScanPage() {
       }
 
       setScanPct(100); setScanMsg('Analysis complete!')
-      setActiveScan({ result: data, image_preview: preview })
-      saveLastResult({ ...data, _image_preview: preview })
+      setActiveScan({ result: data, image_preview: data.image_preview || preview })
+      saveLastResult({ ...data, _image_preview: data.image_preview || preview })
       toast.success('Scan complete!')
       setTimeout(() => {
         if (data.scan?.id) navigate(`/analysis/${data.scan.id}`)

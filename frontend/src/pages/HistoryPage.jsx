@@ -153,9 +153,9 @@ export default function HistoryPage() {
                         isAlert && 'border-red-900/30'
                       )}>
                         <div className="flex items-start gap-3">
-                          {scan.image_path ? (
+                          {scan.image_preview ? (
                             <img
-                              src={`http://localhost:5001${scan.image_path}`}
+                              src={scan.image_preview}
                               className="w-14 h-14 rounded-xl object-cover border border-surface-border flex-shrink-0"
                               alt=""
                               onError={e => { e.target.style.display = 'none' }}

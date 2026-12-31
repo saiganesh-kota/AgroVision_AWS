@@ -326,8 +326,8 @@ export default function Dashboard() {
                 className="flex items-center gap-3 p-3 rounded-xl cursor-pointer transition-colors group"
                 onMouseEnter={e => e.currentTarget.style.background='var(--glass-bg2)'}
                 onMouseLeave={e => e.currentTarget.style.background='transparent'}>
-                {s.image_path ? (
-                  <img src={`http://localhost:5001${s.image_path}`}
+                {s.image_preview ? (
+                  <img src={s.image_preview}
                     className="w-10 h-10 rounded-lg object-cover border flex-shrink-0"
                     style={{ borderColor:'var(--border)' }} alt=""
                     onError={e => { e.target.style.display='none' }} />
