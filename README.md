@@ -1,6 +1,6 @@
 # 🌾 AgroVision AI v3 — Intelligent Crop Disease Detection Platform
 
-# AI-powered crop diagnosis, treatment recommendations, farm intelligence, and government-scheme discovery — deployed live on AWS.
+# AI-powered crop diagnosis, treatment recommendations, farm intelligence, and government-scheme discovery — built on AWS (Amplify, ECS, ECR, S3).
 
 [![Backend](https://img.shields.io/badge/backend-Flask%20%2B%20Python-3776AB)]()
 [![Frontend](https://img.shields.io/badge/frontend-React%20%2B%20Vite-61DAFB)]()
@@ -8,7 +8,12 @@
 [![Status](https://img.shields.io/badge/status-hackathon%20build-brightgreen)]()
 
 **🌐 Live Application:**  
-https://main.d3dq67cpjcc46t.amplifyapp.com/
+https://agro-vision-aws.vercel.app/
+
+> **Live deployment:** the public demo currently runs on Vercel with in-browser
+> inference (ONNX Runtime Web) so anyone can try it without a backend. The full
+> AWS architecture below (Amplify + ECS Fargate + ECR + S3) is the project's
+> architecture, its code remains in this repo, and it can be redeployed on AWS.
 
 **💻 GitHub:**  
 https://github.com/saiganesh-kota/AgroVision_AWS
