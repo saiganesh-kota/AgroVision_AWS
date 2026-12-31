@@ -21,7 +21,26 @@ logger = logging.getLogger(__name__)
 ensure_models()
 
 app = Flask(__name__)
-CORS(app, origins="*")
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # reject uploads over 10 MB
+_allowed_origins = [o.strip() for o in os.environ.get(
+    "CORS_ORIGINS",
+    "https://agro-vision-aws.vercel.app,http://localhost:5173,http://localhost:3000",
+).split(",") if o.strip()]
+CORS(app, origins=_allowed_origins)
+
+# Simple per-IP rate limit for the expensive endpoints.
+import time as _time
+from collections import defaultdict, deque
+_rate_hits = defaultdict(deque)
+def _rate_limited(limit, window=60):
+    now = _time.time()
+    hits = _rate_hits[(request.remote_addr or "?", request.path)]
+    while hits and hits[0] < now - window:
+        hits.popleft()
+    if len(hits) >= limit:
+        return True
+    hits.append(now)
+    return False
 
 BASE_DIR      = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
@@ -99,6 +118,8 @@ def health():
 # ══════════════════════════════════════════════════════════
 @app.route("/predict", methods=["POST"])
 def predict():
+    if _rate_limited(20):
+        return jsonify({"error": "Too many requests. Please wait a minute."}), 429
     try:
         image_path = None
         uploaded_filename = None  # set only when this request saved a fresh file
@@ -111,7 +132,12 @@ def predict():
                 file.save(image_path)
                 uploaded_filename = fn
         elif request.is_json:
-            image_path = request.get_json().get("image_path")
+            # Only files already inside uploads/ may be referenced by name;
+            # never accept an arbitrary server path from the client.
+            _name = os.path.basename(str(request.get_json().get("image_path") or ""))
+            _candidate = os.path.join(UPLOAD_FOLDER, _name)
+            if _name and allowed_file(_name) and os.path.isfile(_candidate):
+                image_path = _candidate
 
         if not image_path:
             return jsonify({"error": "No image provided"}), 400
@@ -121,15 +147,16 @@ def predict():
             try:    return float(body.get(k, d))
             except: return d
 
-        temperature = sf("temperature", 25.0)
-        humidity    = sf("humidity",    60.0)
-        ph          = sf("ph",          6.5)
-        rainfall    = sf("rainfall",    100.0)
-        lat         = sf("lat",         20.5)
-        lon         = sf("lon",         78.9)
+        _clamp = lambda v, lo, hi: min(hi, max(lo, v))
+        temperature = _clamp(sf("temperature", 25.0), -10, 60)
+        humidity    = _clamp(sf("humidity",    60.0), 0, 100)
+        ph          = _clamp(sf("ph",          6.5), 0, 14)
+        rainfall    = _clamp(sf("rainfall",    100.0), 0, 2000)
+        lat         = _clamp(sf("lat",         20.5), -90, 90)
+        lon         = _clamp(sf("lon",         78.9), -180, 180)
         field_id    = body.get("field_id") or None
         # ── crop_type: accepted from frontend, passed into pipeline ──────────
-        crop_type   = body.get("crop_type") or body.get("crop") or None
+        crop_type   = str(body.get("crop_type") or body.get("crop") or "")[:40] or None
 
         logger.info(f"Pipeline: temp={temperature} hum={humidity} ph={ph} lat={lat} lon={lon} crop={crop_type}")
         result = get_pipeline()(image_path, temperature, humidity, ph, rainfall, lat, lon, crop_type=crop_type)
@@ -445,14 +472,14 @@ def create_field():
 
 @app.route("/fields/<fid>", methods=["PUT"])
 def update_field(fid):
-    f = db.update_field(fid, request.get_json() or {})
+    f = db.update_field(fid, request.get_json() or {}, user_id=get_user_id())
     return jsonify(f) if f else (jsonify({"error": "Not found"}), 404)
 
 @app.route("/fields/<fid>", methods=["DELETE"])
-def delete_field(fid): db.delete_field(fid); return jsonify({"status": "deleted"})
+def delete_field(fid): db.delete_field(fid, user_id=get_user_id()); return jsonify({"status": "deleted"})
 
 @app.route("/fields/<fid>/data")
-def field_data(fid): return jsonify(db.get_field_data(fid))
+def field_data(fid): return jsonify(db.get_field_data(fid, user_id=get_user_id()))
 
 @app.route("/weather")
 def weather():
@@ -489,6 +516,8 @@ import time as _time
 
 @app.route("/chat", methods=["POST"])
 def chat():
+    if _rate_limited(30):
+        return jsonify({"error": "Too many requests. Please wait a minute."}), 429
     body    = request.get_json() or {}
     message = body.get("message", "").strip()
     context = body.get("context", {})
