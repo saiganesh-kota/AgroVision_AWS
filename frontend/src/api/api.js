@@ -1,51 +1,54 @@
-import axios from 'axios'
-import { getCurrentUser } from '../utils/storage'
+// Drop-in replacement for frontend/src/api/api.js — browser-inference mode.
+// No backend: /predict runs ONNX Runtime Web locally; scans/history live in
+// localStorage. Backend-only features return empty shapes (labelled in
+// README-DEPLOY.md as dropped): dashboard aggregates, fields, geo, weather,
+// chat, schemes, suppliers, pest alerts, certificate, feedback stats.
+import { predictBrowser, getLocalScan, getLocalScans } from '../lib/browserPredict'
 
-const BASE = import.meta.env.VITE_API_URL || ''
-const api  = axios.create({ baseURL: BASE, timeout: 120000 })
+export const predict = (fd) => predictBrowser(fd)
+export const checkHealth = async () => ({ status: 'ok', mode: 'browser-onnx' })
 
-// ── Attach X-User-Id to EVERY request so backend can isolate data per user ──
-api.interceptors.request.use(config => {
-  const user = getCurrentUser()
-  if (user?.id) config.headers['X-User-Id'] = user.id
-  return config
-})
+export const getScan = async (id) => {
+  const scan = getLocalScan(id)
+  if (!scan) throw new Error('Scan not found on this device')
+  return scan
+}
+export const getHistory = async (limit = 100) => getLocalScans().slice(0, limit)
+export const getDashboard = async () => {
+  const scans = getLocalScans()
+  return { total_scans: scans.length, recent_scans: scans.slice(0, 5),
+           browser_mode: true }
+}
+export const getHealthTrend = async () => []
 
-export const predict        = (fd)           => api.post('/predict', fd, { headers: { 'Content-Type': 'multipart/form-data' } }).then(r => r.data)
-export const getDashboard   = (fieldId)      => api.get('/dashboard', { params: { field_id: fieldId } }).then(r => r.data)
-export const getHealthTrend = (fieldId, days)=> api.get('/health-trend', { params: { field_id: fieldId, days } }).then(r => r.data)
-export const getHistory     = (limit = 100, fieldId) => api.get('/history', { params: { limit, field_id: fieldId } }).then(r => r.data)
-export const getScan        = (id)           => api.get(`/scan/${id}`).then(r => r.data)
-export const getGeoPoints   = ()             => api.get('/geo-points').then(r => r.data)
-export const fetchWeather   = (lat, lon)     => api.get('/weather', { params: { lat, lon } }).then(r => r.data)
-export const chat           = (message, ctx, lang = 'en', history = []) => api.post('/chat', { message, context: ctx, lang, history }).then(r => r.data)
-export const checkHealth    = ()             => api.get('/health').then(r => r.data)
-
-export const getFields    = ()              => api.get('/fields').then(r => Array.isArray(r.data) ? r.data : [])
-export const createField  = (data)          => api.post('/fields', data).then(r => r.data)
-export const updateField  = (id, data)      => api.put(`/fields/${id}`, data).then(r => r.data)
-export const deleteField  = (id)            => api.delete(`/fields/${id}`).then(r => r.data)
-export const getFieldData = (id)            => api.get(`/fields/${id}/data`).then(r => r.data)
-
-export const getSuppliers        = (lat, lon, radius = 15000) => api.get('/suppliers', { params: { lat, lon, radius } }).then(r => r.data)
-export const getWeatherRisk      = (temp, humidity, rainfall, crop) => api.get('/weather-risk', { params: { temp, humidity, rainfall, crop } }).then(r => r.data)
-export const getCarbonFootprint  = (action, acres) => api.get('/carbon-footprint', { params: { action, acres } }).then(r => r.data)
-export const getCertificate      = (scanId) => api.get(`/certificate/${scanId}`).then(r => r.data)
-
-export const getFeedbackStats   = ()             => api.get('/feedback/stats').then(r => r.data)
-export const getPestAlerts      = (params)       => api.get('/pest-alerts', { params }).then(r => r.data)
-export const getSoilParams      = (lat, lon)     => api.get('/soil-params', { params: { lat, lon } }).then(r => r.data)
-export const getHealthBreakdown = (data)         => api.post('/health-breakdown', data).then(r => r.data)
-export const submitFeedback     = (data)         => api.post('/feedback', data).then(r => r.data)
-
-export const getSchemes         = (params)       => api.get('/schemes', { params }).then(r => r.data)
-export const getSchemesMeta     = ()             => api.get('/schemes/meta').then(r => r.data)
-export const getSchemesByCrop   = (crop, state)  => api.get('/schemes/for-crop', { params: { crop, state } }).then(r => r.data)
-export const getContacts        = (params)       => api.get('/contacts', { params }).then(r => r.data)
-
-// ── Geospatial Intelligence Engine (Patent XII-XIII) ──────────────────────
-export const getSpatialRecord   = (lat, lon)                     => api.get('/geo/spatial-record', { params: { lat, lon } }).then(r => r.data)
-export const getGeoHeatmap      = (lat, lon, radius = 500, days = 30) => api.get('/geo/heatmap', { params: { lat, lon, radius, days } }).then(r => r.data)
-export const getGeoForecast     = (lat, lon, days = 7, humidity = 65, rainfall = 80) => api.get('/geo/forecast', { params: { lat, lon, days, humidity, rainfall } }).then(r => r.data)
-export const getDiseaseHotspots = (top_n = 10)                   => api.get('/geo/disease-hotspots', { params: { top_n } }).then(r => r.data)
-export const getZoneAlerts      = (lat, lon, radius = 300)       => api.get('/geo/zone-alerts', { params: { lat, lon, radius } }).then(r => r.data)
+const empty = (value) => async () => value
+export const getGeoPoints = empty([])
+export const fetchWeather = empty(null)
+export const chat = async () => {
+  throw new Error('RaithuMitra chat needs the backend (Gemini key) — unavailable in browser mode')
+}
+export const getFields = empty([])
+export const createField = async (data) => ({ id: Date.now().toString(), ...data })
+export const updateField = async (id, data) => ({ id, ...data })
+export const deleteField = empty({ ok: true })
+export const getFieldData = empty(null)
+export const getSuppliers = empty([])
+export const getWeatherRisk = empty(null)
+export const getCarbonFootprint = empty(null)
+export const getCertificate = async () => {
+  throw new Error('Certificate needs the backend — unavailable in browser mode')
+}
+export const getFeedbackStats = empty({ total: 0 })
+export const getPestAlerts = empty([])
+export const getSoilParams = empty(null)
+export const getHealthBreakdown = empty({})
+export const submitFeedback = empty({ ok: true, browser_mode: true })
+export const getSchemes = empty([])
+export const getSchemesMeta = empty({})
+export const getSchemesByCrop = empty([])
+export const getContacts = empty([])
+export const getSpatialRecord = empty(null)
+export const getGeoHeatmap = empty([])
+export const getGeoForecast = empty([])
+export const getDiseaseHotspots = empty([])
+export const getZoneAlerts = empty([])

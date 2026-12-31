@@ -1,0 +1,354 @@
+// AgroVision in-browser inference (ONNX Runtime Web).
+// Drop-in replacement for the backend POST /predict call: same FormData in,
+// same response shape out (see backend/pipeline.py return dict), so
+// ScanPage.jsx / AnalysisPage.jsx need no changes.
+//
+// Parity with backend/advanced_predict.py: colour-mask bbox crop (JS port,
+// no morphology step), resize 224x224, 5-view TTA (original, 85% centre
+// crop, h-flip, 1.2x brighter, 0.8x darker), MobileNetV2 scaling x/127.5-1,
+// softmax mean, HSV brown/yellow severity. Specialist .pkl models are
+// dropped; soil/risk/future use the original rule fallbacks, labelled in
+// result.slim_mode. Treatment text comes from /models/treatments.json
+// (generated from disease_treatments.py by tools/extract_treatments.py).
+import * as ort from 'onnxruntime-web'
+
+const MODEL_URL = '/models/best_model.onnx'
+const CLASS_NAMES_URL = '/models/class_names.json'
+const TREATMENTS_URL = '/models/treatments.json'
+const TTA_VIEWS = 5
+const SCANS_KEY = 'agro_browser_scans'
+
+let sessionPromise = null
+let classNamesPromise = null
+let treatmentsPromise = null
+
+function getSession() {
+  if (!sessionPromise) {
+    ort.env.wasm.wasmPaths = '/ort/'
+    ort.env.wasm.simd = true
+    ort.env.wasm.numThreads =
+      typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated
+        ? Math.min(4, navigator.hardwareConcurrency || 1)
+        : 1
+    sessionPromise = ort.InferenceSession.create(MODEL_URL, {
+      executionProviders: ['wasm'],
+      graphOptimizationLevel: 'basic',
+    })
+  }
+  return sessionPromise
+}
+
+function getClassNames() {
+  if (!classNamesPromise) {
+    classNamesPromise = fetch(CLASS_NAMES_URL)
+      .then((r) => { if (!r.ok) throw new Error('class_names.json missing'); return r.json() })
+      .then((raw) => {
+        const map = {}
+        for (const [k, v] of Object.entries(raw)) {
+          if (k !== 'disease_bands') map[Number(k)] = v
+        }
+        return map
+      })
+  }
+  return classNamesPromise
+}
+
+function getTreatments() {
+  if (!treatmentsPromise) {
+    treatmentsPromise = fetch(TREATMENTS_URL)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+  }
+  return treatmentsPromise
+}
+
+// ── Colour helpers (OpenCV HSV ranges: H 0-179, S/V 0-255) ──────────────────
+function rgbToHsvCv(r, g, b) {
+  r /= 255; g /= 255; b /= 255
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn
+  let h = 0
+  if (d !== 0) {
+    if (mx === r) h = ((g - b) / d) % 6
+    else if (mx === g) h = (b - r) / d + 2
+    else h = (r - g) / d + 4
+    h *= 30 // to OpenCV 0-179 scale
+    if (h < 0) h += 180
+  }
+  return [h, mx === 0 ? 0 : (d / mx) * 255, mx * 255]
+}
+
+const inRange = (h, s, v, lo, hi) =>
+  h >= lo[0] && h <= hi[0] && s >= lo[1] && s <= hi[1] && v >= lo[2] && v <= hi[2]
+
+function analysePixels(imageData) {
+  // Returns leaf bbox (colour-mask crop), green/plant ratios, severity %.
+  const { data, width, height } = imageData
+  let minX = width, minY = height, maxX = -1, maxY = -1
+  let green = 0, plant = 0, brownYellow = 0, satSum = 0
+  const total = width * height
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4
+      const [h, s, v] = rgbToHsvCv(data[i], data[i + 1], data[i + 2])
+      satSum += s
+      const isGreen = inRange(h, s, v, [25, 25, 25], [95, 255, 255])
+      const isBrown = inRange(h, s, v, [8, 35, 35], [30, 255, 220])
+      const isYellow = inRange(h, s, v, [20, 40, 40], [35, 255, 255])
+      if (isGreen) green++
+      if (isGreen || isBrown || isYellow) {
+        plant++
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+      if (inRange(h, s, v, [10, 50, 50], [35, 255, 255])) brownYellow++
+    }
+  }
+  return {
+    bbox: maxX >= 0 ? { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 } : null,
+    greenRatio: green / total,
+    plantRatio: plant / total,
+    meanSaturation: satSum / total,
+    severity: (brownYellow / total) * 100,
+  }
+}
+
+function drawView(bitmap, cropBox, opts = {}) {
+  const canvas = document.createElement('canvas')
+  canvas.width = 224; canvas.height = 224
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  let { x, y, w, h } = crop
+  if (opts.centre85) {
+    const nw = w * 0.85, nh = h * 0.85
+    x += (w - nw) / 2; y += (h - nh) / 2; w = nw; h = nh
+  }
+  if (opts.brightness) ctx.filter = `brightness(${opts.brightness})`
+  if (opts.flip) { ctx.translate(224, 0); ctx.scale(-1, 1) }
+  ctx.drawImage(bitmap, x, y, w, h, 0, 0, 224, 224)
+  return ctx.getImageData(0, 0, 224, 224)
+}
+
+function viewsToTensor(views) {
+  const data = new Float32Array(views.length * 224 * 224 * 3)
+  views.forEach((img, vi) => {
+    for (let p = 0; p < 224 * 224; p++) {
+      const src = p * 4
+      const dst = vi * 224 * 224 * 3 + p * 3
+      data[dst] = img.data[src] / 127.5 - 1
+      data[dst + 1] = img.data[src + 1] / 127.5 - 1
+      data[dst + 2] = img.data[src + 2] / 127.5 - 1
+    }
+  })
+  return new ort.Tensor('float32', data, [views.length, 224, 224, 3])
+}
+
+// ── Rule fallbacks (same heuristics as the Python fallbacks) ────────────────
+const soilRule = (humidity, ph) =>
+  ph < 5.5 || ph > 7.5 ? 'Poor' : humidity < 40 || humidity > 80 ? 'Moderate' : 'Good'
+const riskRule = (severity, humidity) =>
+  severity > 30 || (severity > 15 && humidity > 80) ? 'High'
+    : severity > 10 ? 'Medium' : 'Low'
+const ACTION_TEXT = {
+  fungicide: 'Apply antifungal spray', bactericide: 'Apply bactericide spray',
+  soil_fix: 'Improve soil using compost', ph_correction: 'Adjust soil pH',
+  irrigation: 'Increase irrigation', monitor: 'Monitor crop regularly',
+}
+
+function treatmentPlan(treatments, diseaseClass, crop) {
+  const entry =
+    (diseaseClass && treatments?.diseases?.[diseaseClass]) ||
+    (crop && treatments?.crops?.[crop]) || null
+  if (!entry) {
+    return {
+      plan: { chemical_options: [], organic_options: [], traditional_remedies: [],
+              cultural_practices: [], pathogen: '', pathogen_type: 'unknown',
+              primary_action: 'monitor',
+              notes: 'Browser mode: treatments.json not loaded; generic guidance only.' },
+      action: 'monitor',
+    }
+  }
+  const chemical = [], organic = [], traditional = []
+  let primary = null
+  for (const [action, detail] of Object.entries(entry.treatments || {})) {
+    if (!primary) primary = action
+    for (const o of detail.chemical_options || []) chemical.push({ ...o, category: 'Chemical', action })
+    for (const o of detail.organic_options || []) organic.push({ ...o, category: 'Organic', action })
+    for (const o of detail.traditional_remedies || []) traditional.push({ ...o, category: 'Traditional', action })
+  }
+  return {
+    plan: { chemical_options: chemical, organic_options: organic,
+            traditional_remedies: traditional,
+            cultural_practices: entry.cultural_practices || [],
+            pathogen: entry.pathogen || '',
+            pathogen_type: entry.pathogen_type || 'unknown',
+            primary_action: primary || 'monitor', notes: entry.notes || '' },
+    action: primary || 'monitor',
+  }
+}
+
+export function getLocalScans() {
+  try { return JSON.parse(localStorage.getItem(SCANS_KEY) || '[]') } catch { return [] }
+}
+export function getLocalScan(id) {
+  return getLocalScans().find((s) => s.id === id) || null
+}
+
+export async function predictBrowser(fd) {
+  const t0 = performance.now()
+  const file = fd.get('image')
+  if (!file) throw new Error('No image provided')
+  const num = (name, dflt) => {
+    const v = parseFloat(fd.get(name))
+    return Number.isFinite(v) ? v : dflt
+  }
+  const temperature = num('temperature', 25), humidity = num('humidity', 60)
+  const ph = num('ph', 6.5), rainfall = num('rainfall', 100)
+  const lat = num('lat', 20.5), lon = num('lon', 78.9)
+  let userCrop = (fd.get('crop_type') || fd.get('crop') || '').trim()
+  if (['unknown', 'none'].includes(userCrop.toLowerCase())) userCrop = ''
+
+  const bitmap = await createImageBitmap(file)
+  // Analyse on a downscaled copy (max 512px) for speed/memory.
+  const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height))
+  const aw = Math.round(bitmap.width * scale), ah = Math.round(bitmap.height * scale)
+  const aCanvas = document.createElement('canvas')
+  aCanvas.width = aw; aCanvas.height = ah
+  const aCtx = aCanvas.getContext('2d', { willReadFrequently: true })
+  aCtx.drawImage(bitmap, 0, 0, aw, ah)
+  const stats = analysePixels(aCtx.getImageData(0, 0, aw, ah))
+
+  // Slim leaf gate (subset of leaf_validator.py thresholds).
+  if ((stats.greenRatio < 0.10 && stats.plantRatio < 0.13) || stats.meanSaturation < 25) {
+    const err = new Error('Please upload a clear leaf image.')
+    err.response = { status: 422, data: { status: 'not_a_leaf', error: err.message } }
+    throw err
+  }
+
+  // Colour-mask crop box, scaled back to bitmap coordinates.
+  let cropBox
+  const frac = stats.bbox ? (stats.bbox.w * stats.bbox.h) / (aw * ah) : 0
+  if (stats.bbox && frac >= 0.08 && frac <= 0.95) {
+    const pad = Math.min(stats.bbox.w, stats.bbox.h) * 0.05
+    cropBox = {
+      x: Math.max(0, (stats.bbox.x - pad) / scale),
+      y: Math.max(0, (stats.bbox.y - pad) / scale),
+      w: Math.min(bitmap.width, (stats.bbox.w + 2 * pad) / scale),
+      h: Math.min(bitmap.height, (stats.bbox.h + 2 * pad) / scale),
+    }
+  } else {
+    cropBox = { x: bitmap.width * 0.075, y: bitmap.height * 0.075,
+             w: bitmap.width * 0.85, h: bitmap.height * 0.85 }
+  }
+
+  const views = [
+    drawView(bitmap, cropBox),
+    drawView(bitmap, cropBox, { centre85: true }),
+    drawView(bitmap, cropBox, { flip: true }),
+    drawView(bitmap, cropBox, { brightness: 1.2 }),
+    drawView(bitmap, cropBox, { brightness: 0.8 }),
+  ].slice(0, TTA_VIEWS)
+  // Severity from the original 224 view, like calculate_severity().
+  let severity = analysePixels(views[0]).severity
+
+  const [session, classNames, treatments] = await Promise.all([
+    getSession(), getClassNames(), getTreatments(),
+  ])
+  const inputName = session.inputNames[0]
+  const out = await session.run({ [inputName]: viewsToTensor(views) })
+  const logits = out[session.outputNames[0]].data // (views, 77) softmax rows
+  const nClasses = logits.length / views.length
+  const preds = new Float64Array(nClasses)
+  for (let v = 0; v < views.length; v++)
+    for (let c = 0; c < nClasses; c++) preds[c] += logits[v * nClasses + c] / views.length
+  let classIdx = 0
+  for (let c = 1; c < nClasses; c++) if (preds[c] > preds[classIdx]) classIdx = c
+  const label = classNames[classIdx]
+  if (!label) throw new Error(`No label for class index ${classIdx}`)
+  const confidence = Math.round(preds[classIdx] * 10000) / 100
+  const isHealthy = label.toLowerCase().includes('healthy')
+  if (isHealthy) severity = 0
+  severity = Math.round(severity * 100) / 100
+  const severityLevel = isHealthy ? 'None' : severity < 10 ? 'Low' : severity < 30 ? 'Moderate' : 'Severe'
+
+  const [cnnCrop, diseasePart] = label.includes('___')
+    ? label.split('___').map((s) => s.replace(/_/g, ' ')) : [null, label]
+  const alerts = []
+  let crop = userCrop || cnnCrop
+  let diseaseName = diseasePart
+  let diseaseClass = label
+  let diseaseDesc = isHealthy ? 'No significant disease symptoms detected.'
+    : `${diseasePart} detected on ${crop}.`
+  let diseaseMethod = 'multiclass_cnn_model_browser_onnx'
+  if (userCrop && cnnCrop && userCrop.toLowerCase() !== cnnCrop.toLowerCase()) {
+    crop = userCrop
+    diseaseClass = null
+    diseaseName = severity > 5 ? 'Disease detected' : 'Healthy'
+    diseaseDesc = `The AI matched this leaf to ${cnnCrop} training data instead of ` +
+      `${userCrop} (${confidence.toFixed(0)}% confidence), so that disease-specific ` +
+      `guess was discarded. Showing general ${userCrop} guidance instead.`
+    diseaseMethod = 'crop_fallback_after_cnn_mismatch'
+    alerts.push(`Crop mismatch: you selected ${userCrop}, but the AI matched this leaf to ${cnnCrop} training data.`)
+  } else if (confidence < 60 && !isHealthy) {
+    alerts.push(`Low confidence (${confidence.toFixed(0)}%) — treat this diagnosis with caution.`)
+  }
+
+  const { plan, action } = treatmentPlan(treatments, diseaseClass, crop)
+  if (plan.pathogen_type === 'bacterial')
+    alerts.push('Bacterial infection — fungicide will NOT work. Bactericide required.')
+  const future7 = Array.from({ length: 7 }, (_, d) =>
+    Math.round(Math.min(100, severity * (1 + 0.03 * (d + 1))) * 100) / 100)
+  const futureSeverity = future7[6]
+
+  const result = {
+    crop, crop_type: crop, crop_in_model: Boolean(diseaseClass),
+    disease_status: diseaseClass || diseaseName,
+    disease: diseaseName, disease_class: diseaseClass,
+    disease_description: diseaseDesc, disease_confidence: confidence,
+    disease_method: diseaseMethod,
+    pathogen_type: plan.pathogen_type, pathogen: plan.pathogen,
+    confidence, soil: soilRule(humidity, ph),
+    severity, severity_level: severityLevel,
+    severity_score: Math.round((severity / 100) * 10000) / 10000,
+    disease_stage: severity < 10 ? 'Early' : severity < 30 ? 'Moderate' : 'Severe',
+    health_score: Math.round(Math.max(0, 100 - severity) * 10) / 10,
+    risk: riskRule(severity, humidity), decision: 'monitor', is_leaf: true,
+    model_source: 'multiclass_model', model_runtime: 'onnxruntime-web',
+    future: futureSeverity > 60 ? 'High disease spread expected'
+      : futureSeverity > 30 ? 'Moderate progression expected' : 'Stable condition',
+    future_severity: futureSeverity, future_7days: future7,
+    geo_risk: 'Low', geo_probability: 0, outbreak_score: 0,
+    spread_velocity: 0, future_spread: 0, spread_trend: 0,
+    urgency_class: severity > 30 ? 'High' : severity > 10 ? 'Medium' : 'Low',
+    recommendation: ACTION_TEXT[action] || 'Monitor crop regularly',
+    recommendation_action: action,
+    recommendation_details: { action, slim_mode: true },
+    cultural_practices: plan.cultural_practices,
+    treatment_plan: plan, recommendations: [],
+    best_value: null, best_performance: null, ai_recommended: action,
+    explainability: Math.round(Math.min(100, confidence) * 10) / 10,
+    xai_factors: { humidity_impact: Math.round(Math.min(humidity / 100, 1) * 10000) / 10000,
+                   severity_weight: Math.round(Math.min(severity / 100, 1) * 10000) / 10000 },
+    xai_factor_list: [], health_components: {},
+    alerts, pest_alerts: [], weather_risk: {},
+    temperature, humidity, ph, rainfall, lat, lon, image_path: null,
+    slim_mode: {
+      backend: 'browser-onnxruntime-web',
+      dropped_specialist_models: ['soil_model.pkl', 'fusion_model.pkl',
+        'decision_model.pkl', 'progression_model.pkl', 'geo_model.pkl',
+        'recommend_model.pkl', 'feedback_model.pkl'],
+      rule_fallback_fields: ['soil', 'risk', 'decision', 'future_7days',
+        'geo_risk', 'health_score', 'urgency_class'],
+      treatment_kb_loaded: Boolean(treatments),
+      tta_views: views.length,
+      inference_seconds: Math.round((performance.now() - t0) / 10) / 100,
+    },
+  }
+  const scan = { id: crypto.randomUUID().replace(/-/g, ''),
+                 timestamp: new Date().toISOString(), result, lat, lon, image_path: null }
+  try {
+    const scans = [scan, ...getLocalScans()].slice(0, 100)
+    localStorage.setItem(SCANS_KEY, JSON.stringify(scans))
+  } catch { /* storage full — scan still returns */ }
+  return { ...result, scan: { id: scan.id, timestamp: scan.timestamp } }
+}

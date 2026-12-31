@@ -45,3 +45,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.iml
+# Assembled at build time from base64 chunks (see frontend/scripts/assemble-assets.mjs)
+frontend/public/models/best_model.onnx
+frontend/public/ort/
