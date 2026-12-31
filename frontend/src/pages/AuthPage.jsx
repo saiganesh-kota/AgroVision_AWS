@@ -55,8 +55,8 @@ export default function AuthPage() {
     setError('')
     if (!si.email || !si.password) { setError('Please fill all fields'); return }
     setLoading(true)
-    setTimeout(() => {
-      const res = loginUser(si.email, si.password)
+    setTimeout(async () => {
+      const res = await loginUser(si.email, si.password)
       setLoading(false)
       if (res.ok) { handleLogin() }
       else setError(res.error)
@@ -71,8 +71,8 @@ export default function AuthPage() {
     if (su.password.length < 6) { setError('Password must be at least 6 characters'); return }
     if (su.password !== su.confirm) { setError('Passwords do not match'); return }
     setLoading(true)
-    setTimeout(() => {
-      const res = registerUser(su)
+    setTimeout(async () => {
+      const res = await registerUser(su)
       setLoading(false)
       if (res.ok) { handleLogin() }
       else setError(res.error)

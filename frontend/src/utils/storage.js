@@ -27,14 +27,25 @@ const getUsers = () => {
 }
 const saveUsers = (users) => localStorage.setItem(USERS_KEY, JSON.stringify(users))
 
-export const registerUser = ({ name, email, password, state, phone }) => {
+// Passwords are never stored in plain text: salted SHA-256 hash only.
+const hashPassword = async (password, salt) => {
+  const data = new TextEncoder().encode(`${salt}:${password}`)
+  const digest = await crypto.subtle.digest('SHA-256', data)
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('')
+}
+const newSalt = () => [...crypto.getRandomValues(new Uint8Array(16))]
+  .map(b => b.toString(16).padStart(2, '0')).join('')
+
+export const registerUser = async ({ name, email, password, state, phone }) => {
   const users = getUsers()
   if (users.find(u => u.email.toLowerCase() === email.toLowerCase())) {
     return { ok: false, error: 'An account with this email already exists.' }
   }
+  const salt = newSalt()
   const user = {
     id: crypto.randomUUID(), name, email: email.toLowerCase(),
-    password, state: state || '', phone: phone || '',
+    passwordHash: await hashPassword(password, salt), salt,
+    state: state || '', phone: phone || '',
     createdAt: new Date().toISOString()
   }
   users.push(user)
@@ -44,10 +55,22 @@ export const registerUser = ({ name, email, password, state, phone }) => {
   return { ok: true, user: session }
 }
 
-export const loginUser = (email, password) => {
+export const loginUser = async (email, password) => {
   const users = getUsers()
-  const user  = users.find(u => u.email.toLowerCase() === email.toLowerCase() && u.password === password)
+  const user  = users.find(u => u.email.toLowerCase() === email.toLowerCase())
   if (!user) return { ok: false, error: 'Invalid email or password.' }
+  if (user.passwordHash && user.salt) {
+    if (await hashPassword(password, user.salt) !== user.passwordHash)
+      return { ok: false, error: 'Invalid email or password.' }
+  } else if (user.password === password) {
+    // Old account with a plain-text password: upgrade it to a hash now.
+    user.salt = newSalt()
+    user.passwordHash = await hashPassword(password, user.salt)
+    delete user.password
+    saveUsers(users)
+  } else {
+    return { ok: false, error: 'Invalid email or password.' }
+  }
   const session = { id: user.id, name: user.name, email: user.email, state: user.state }
   localStorage.setItem(AUTH_KEY, JSON.stringify(session))
   return { ok: true, user: session }
